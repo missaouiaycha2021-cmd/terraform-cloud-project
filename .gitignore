@@ -4,7 +4,10 @@
 *.tfstate.*
 crash.log
 tfplan
+*.tfplan
 plan.txt
+override.tf
+*_override.tf
 
 # Valeurs réelles
 *.tfvars
@@ -20,4 +23,5 @@ plan.txt
 .idea/
 .DS_Store
 
-modules/**/.terraform.lock.hcl!*.auto.tfvars
+# Verrous des modules (ceux des environnements sont conservés)
+modules/**/.terraform.lock.hcl

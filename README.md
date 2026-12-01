@@ -60,16 +60,19 @@ Sorties : `alb_url`, `db_endpoint`, `app_bucket_name`, `autoscaling_group_name`.
 
 ## Coûts et limites
 
-Voir `docs/couts.md`. L'ALB, la NAT Gateway, les EC2 et RDS sont facturés : détruire après chaque démonstration. Limites : HTTP uniquement, mot de passe RDS stocké dans l'état (bucket chiffré), identifiants AWS Academy temporaires.
+Estimation : environ 96,44 $/mois (≈ 0,13 $/h) pour un environnement, dont 33,30 $ pour la NAT Gateway
+(détail dans `docs/couts.md`). L'ALB, la NAT Gateway, les EC2 et RDS sont facturés : détruire après chaque démonstration.
 
-## Dépannage
+Limites : HTTP uniquement, pas de WAF, page de démonstration statique (sans accès applicatif à la base),
+mot de passe RDS stocké dans l'état (bucket chiffré et privé), identifiants AWS Academy temporaires.
 
-| Problème | Solution |
-|---|---|
-| `connection reset by peer` à l'init | Relancer, ou utiliser un cache de plugins (`plugin_cache_dir`) |
-| Bucket d'état introuvable | Lancer `bootstrap-backend.sh`, vérifier le nom dans `backend.tf` |
-| `ExpiredToken` | Recopier les identifiants du Learner Lab |
-| Cibles *Unhealthy* | Attendre 3 minutes, vérifier la NAT Gateway et `user_data.sh` |
-| Nom de bucket déjà pris | Changer `bucket_suffix` |
-Test du pipeline CI/CD
+## Documentation
+
+- Sécurité : `docs/securite.md`
+- Tests : `docs/tests.md`
+- Coûts : `docs/couts.md` et `docs/estimation-aws-calculator.pdf`
+
+## Licence
+
+Ce projet est distribué sous licence MIT (voir `LICENSE`).
 
