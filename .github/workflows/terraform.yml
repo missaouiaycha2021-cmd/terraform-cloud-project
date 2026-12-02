@@ -1,145 +1,66 @@
-name: Terraform
-
-on:
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
-    inputs:
-      environment:
-        description: "Environnement à déployer"
-        type: choice
-        options: [dev, test, prod]
-        default: dev
-
-permissions:
-  contents: read
-
-env:
-  TF_VERSION: "1.10.5"
-  TF_IN_AUTOMATION: "true"
-
-jobs:
-  check:
-    name: Qualité du code (fmt, validate)
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-
-      - name: terraform fmt
-        run: terraform fmt -check -recursive
-
-      - name: terraform init et validate
-        run: |
-          for env in dev test prod; do
-            echo "=== $env ==="
-            terraform -chdir=environments/$env init -backend=false -input=false
-            terraform -chdir=environments/$env validate
-          done
-
-  plan:
-    name: Plan (${{ matrix.environment }})
-    needs: check
+  sonar:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        environment: [dev, test, prod]
-    env:
-      TF_VAR_environment: ${{ matrix.environment }}
-      TF_VAR_owner: ${{ vars.OWNER }}
-      TF_VAR_bucket_suffix: ${{ vars.BUCKET_SUFFIX }}
-      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
-    defaults:
-      run:
-        working-directory: environments/${{ matrix.environment }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-
-      - uses: hashicorp/setup-terraform@v3
         with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
+          fetch-depth: 0
 
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: us-east-1
-
-      - name: terraform init
-        run: terraform init -input=false
-
-      - name: terraform plan
-        run: terraform plan -input=false -out=tfplan
-
-      - name: Plan lisible
+      - name: Démarrer SonarQube
         run: |
-          terraform show -no-color tfplan > plan.txt
+          sudo sysctl -w vm.max_map_count=524288
+          docker run -d --name sonarqube -p 9000:9000 sonarqube:community
+          for i in $(seq 1 60); do
+            S=$(curl -s http://localhost:9000/api/system/status | jq -r .status 2>/dev/null || true)
+            echo "Statut : ${S:-démarrage}"
+            [ "$S" = "UP" ] && exit 0
+            sleep 10
+          done
+          docker logs sonarqube | tail -50
+          exit 1
+
+      - name: Configurer SonarQube (mot de passe, projet, jeton)
+        run: |
+          PASS="$(openssl rand -hex 16)Aa1!"
+          echo "::add-mask::$PASS"
+          curl -sf -u admin:admin -X POST http://localhost:9000/api/users/change_password \
+            -d login=admin -d previousPassword=admin --data-urlencode "password=$PASS"
+          curl -sf -u "admin:$PASS" -X POST http://localhost:9000/api/projects/create \
+            -d name=terraform-cloud-project -d project=terraform-cloud-project
+          TOKEN=$(curl -sf -u "admin:$PASS" -X POST http://localhost:9000/api/user_tokens/generate \
+            -d name=ci | jq -r .token)
+          echo "::add-mask::$TOKEN"
+          echo "SONAR_ADMIN_PASS=$PASS" >> "$GITHUB_ENV"
+          echo "SONAR_TOKEN=$TOKEN" >> "$GITHUB_ENV"
+
+      - name: Analyse
+        uses: SonarSource/sonarqube-scan-action@v5
+        env:
+          SONAR_TOKEN: ${{ env.SONAR_TOKEN }}
+          SONAR_HOST_URL: http://localhost:9000
+
+      - name: Récupérer les résultats
+        if: always()
+        run: |
+          curl -s -u "admin:$SONAR_ADMIN_PASS" \
+            "http://localhost:9000/api/measures/component?component=terraform-cloud-project&metricKeys=bugs,vulnerabilities,security_hotspots,code_smells,duplicated_lines_density,ncloc" \
+            > measures.json || true
+          curl -s -u "admin:$SONAR_ADMIN_PASS" \
+            "http://localhost:9000/api/issues/search?componentKeys=terraform-cloud-project&ps=500" \
+            > issues.json || true
           {
-            echo '### Plan ${{ matrix.environment }}'
+            echo "## Résultats SonarQube"
             echo '```'
-            head -c 900000 plan.txt
+            jq -r '.component.measures[]? | "\(.metric) : \(.value)"' measures.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@v4
+      - name: Conserver le rapport
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          name: plan-${{ matrix.environment }}
-          path: environments/${{ matrix.environment }}/plan.txt
-
-  apply:
-    name: Apply (${{ inputs.environment }})
-    needs: check
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    environment: ${{ inputs.environment }}
-    concurrency:
-      group: terraform-${{ inputs.environment }}
-      cancel-in-progress: false
-    env:
-      TF_VAR_environment: ${{ inputs.environment }}
-      TF_VAR_owner: ${{ vars.OWNER }}
-      TF_VAR_bucket_suffix: ${{ vars.BUCKET_SUFFIX }}
-      TF_VAR_db_password: ${{ secrets.DB_PASSWORD }}
-    defaults:
-      run:
-        working-directory: environments/${{ inputs.environment }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: hashicorp/setup-terraform@v3
-        with:
-          terraform_version: ${{ env.TF_VERSION }}
-          terraform_wrapper: false
-
-      - uses: aws-actions/configure-aws-credentials@v4
-        with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
-          aws-session-token: ${{ secrets.AWS_SESSION_TOKEN }}
-          aws-region: us-east-1
-
-      - name: terraform init
-        run: terraform init -input=false
-
-      - name: terraform plan
-        run: terraform plan -input=false -out=tfplan
-
-      - name: Plan lisible
-        run: |
-          terraform show -no-color tfplan > plan.txt
-          {
-            echo '### Apply ${{ inputs.environment }}'
-            echo '```'
-            head -c 900000 plan.txt
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: terraform apply
-        run: terraform apply -input=false tfplan
+          name: rapport-sonarqube
+          path: |
+            measures.json
+            issues.json
